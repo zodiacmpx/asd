@@ -1,0 +1,197 @@
+typescript
+function main(workbook: ExcelScript.Workbook) {
+  // ============================================================
+  // SCRIPT: Agregar semana nueva (ejecutar cada jueves)
+  // Aplica a: OSORNO, CAUTIN, MALLECO, CABRERO, LOTA,
+  //           VALDIVIA, PTO MONTT, CHILOE, COYHAIQUE
+  // ============================================================
+
+  // ── Utilidades de fecha ────────────────────────────────────
+
+  function addDays(fecha: Date, dias: number): Date {
+    const d = new Date(fecha.getTime());
+    d.setDate(d.getDate() + dias);
+    return d;
+  }
+
+  function serialAFecha(serial: number): Date {
+    return new Date(Math.round((serial - 25569) * 86400 * 1000));
+  }
+
+  function fechaASerial(fecha: Date): number {
+    return Math.floor(fecha.getTime() / 86400000) + 25569;
+  }
+
+  // Busca la última fecha en columna B (índice 1) y retorna el próximo lunes
+  function obtenerProximoLunes(sheet: ExcelScript.Worksheet): Date | null {
+    const usedRange = sheet.getUsedRange();
+    if (!usedRange) return null;
+    const lastRow = usedRange.getRowCount();
+
+    for (let r = lastRow - 1; r >= 1; r--) {
+      const val = sheet.getCell(r, 1).getValue();
+      if (val && typeof val === "number" && (val as number) > 40000) {
+        let siguiente = addDays(serialAFecha(val as number), 1);
+        while (siguiente.getDay() !== 1) {
+          siguiente = addDays(siguiente, 1);
+        }
+        return siguiente;
+      }
+    }
+    return null;
+  }
+
+  // Primera fila libre (deja 1 fila en blanco de separación)
+  function primeraFilaLibre(sheet: ExcelScript.Worksheet): number {
+    const usedRange = sheet.getUsedRange();
+    if (!usedRange) return 1;
+    return usedRange.getRowCount() + 1;
+  }
+
+  // Escribe una fila en la hoja (sin columnas Estado/Validador)
+  function escribirFila(
+    sheet: ExcelScript.Worksheet,
+    fila: number,
+    dia: string,
+    serial: number,
+    zona: string
+  ): void {
+    sheet.getCell(fila, 0).setValue(dia);
+    const c = sheet.getCell(fila, 1);
+    c.setValue(serial);
+    c.setNumberFormat("DD/MM/YYYY");
+    sheet.getCell(fila, 2).setValue(zona);
+  }
+
+  // Escribe una fila con Estado y Validador (CAUTIN/MALLECO)
+  function escribirFilaConEstado(
+    sheet: ExcelScript.Worksheet,
+    fila: number,
+    dia: string,
+    serial: number,
+    zona: string,
+    estado: string
+  ): void {
+    escribirFila(sheet, fila, dia, serial, zona);
+    sheet.getCell(fila, 10).setValue(estado); // K: Estado
+    sheet.getCell(fila, 11).setValue("OK");   // L: Validador
+  }
+
+  // ── OSORNO ────────────────────────────────────────────────
+  // Lunes/Miércoles: 4 cupos (2xZona1 + 2xDelegación)
+  // Resto Lun-Dom:   6 cupos (2xZona1 + 2xZona2 + 2xDelegación)
+  function agregarSemanaOsorno(wb: ExcelScript.Workbook): void {
+    const sheet = wb.getWorksheet("OSORNO");
+    if (!sheet) { console.log("❌ Hoja OSORNO no encontrada"); return; }
+
+    const lunes = obtenerProximoLunes(sheet);
+    if (!lunes) { console.log("❌ OSORNO: no se encontró fecha de referencia"); return; }
+
+    let fila = primeraFilaLibre(sheet);
+    const dias = ["Lunes","Martes","Miercoles","Jueves","Viernes","Sabado","Domingo"];
+
+    for (let d = 0; d < 7; d++) {
+      const fecha  = addDays(lunes, d);
+      const serial = fechaASerial(fecha);
+      const dia    = dias[d];
+
+      const zonas = (dia === "Lunes" || dia === "Miercoles")
+        ? ["Cupo Zona 1","Cupo Zona 1","Delegación","Delegación"]
+        : ["Cupo Zona 1","Cupo Zona 1","Cupo Zona 2","Cupo Zona 2","Delegación","Delegación"];
+
+      for (const zona of zonas) {
+        escribirFila(sheet, fila, dia, serial, zona);
+        fila++;
+      }
+    }
+    console.log("✅ OSORNO: semana desde " + lunes.toLocaleDateString("es-CL"));
+  }
+
+  // ── CAUTIN y MALLECO ──────────────────────────────────────
+  // Lunes/Miércoles: 6 filas con "No disponible"
+  // Sábado:          4 cupos (2xZona1 + 2xDelegación) con "Disponible"
+  // Domingo:         6 filas con "No disponible"
+  // Resto:           6 cupos con "Disponible"
+  function agregarSemanaCautinMalleco(wb: ExcelScript.Workbook, nombreHoja: string): void {
+    const sheet = wb.getWorksheet(nombreHoja);
+    if (!sheet) { console.log("❌ Hoja " + nombreHoja + " no encontrada"); return; }
+
+    const lunes = obtenerProximoLunes(sheet);
+    if (!lunes) { console.log("❌ " + nombreHoja + ": no se encontró fecha de referencia"); return; }
+
+    let fila = primeraFilaLibre(sheet);
+    const dias = ["Lunes","Martes","Miercoles","Jueves","Viernes","Sabado","Domingo"];
+
+    for (let d = 0; d < 7; d++) {
+      const fecha  = addDays(lunes, d);
+      const serial = fechaASerial(fecha);
+      const dia    = dias[d];
+
+      let zonas: string[];
+      let estado: string;
+
+      if (dia === "Lunes" || dia === "Miercoles" || dia === "Domingo") {
+        zonas  = ["Cupo Zona 1","Cupo Zona 1","Cupo Zona 2","Cupo Zona 2","Delegación","Delegación"];
+        estado = "No disponible";
+      } else if (dia === "Sabado") {
+        zonas  = ["Cupo Zona 1","Cupo Zona 1","Delegación","Delegación"];
+        estado = "Disponible";
+      } else {
+        // Martes, Jueves, Viernes
+        zonas  = ["Cupo Zona 1","Cupo Zona 1","Cupo Zona 2","Cupo Zona 2","Delegación","Delegación"];
+        estado = "Disponible";
+      }
+
+      for (const zona of zonas) {
+        escribirFilaConEstado(sheet, fila, dia, serial, zona, estado);
+        fila++;
+      }
+    }
+    console.log("✅ " + nombreHoja + ": semana desde " + lunes.toLocaleDateString("es-CL"));
+  }
+
+  // ── HOJAS ESTÁNDAR (Lunes a Viernes, 6 cupos) ─────────────
+  // Sin columnas Estado/Validador (igual que OSORNO pero solo L-V)
+  function agregarSemanaEstandar(wb: ExcelScript.Workbook, nombreHoja: string): void {
+    const sheet = wb.getWorksheet(nombreHoja);
+    if (!sheet) { console.log("⚠️ Hoja " + nombreHoja + " no encontrada, se omite"); return; }
+
+    const lunes = obtenerProximoLunes(sheet);
+    if (!lunes) { console.log("❌ " + nombreHoja + ": no se encontró fecha de referencia"); return; }
+
+    let fila = primeraFilaLibre(sheet);
+    const dias = ["Lunes","Martes","Miercoles","Jueves","Viernes"]; // Solo Lun-Vie
+
+    for (let d = 0; d < 5; d++) {
+      const fecha  = addDays(lunes, d);
+      const serial = fechaASerial(fecha);
+      const dia    = dias[d];
+      const zonas  = ["Cupo Zona 1","Cupo Zona 1","Cupo Zona 2","Cupo Zona 2","Delegación","Delegación"];
+
+      for (const zona of zonas) {
+        escribirFila(sheet, fila, dia, serial, zona);
+        fila++;
+      }
+    }
+    console.log("✅ " + nombreHoja + ": semana desde " + lunes.toLocaleDateString("es-CL"));
+  }
+
+  // ── EJECUTAR TODAS LAS HOJAS ───────────────────────────────
+  agregarSemanaOsorno(workbook);
+  agregarSemanaCautinMalleco(workbook, "CAUTIN");
+  agregarSemanaCautinMalleco(workbook, "MALLECO");
+
+  // Hojas estándar (Lunes a Viernes, 6 cupos sin restricciones)
+  const hojasEstandar = ["CABRERO", "LOTA", "VALDIVIA", "PTO MONTT", "CHILOE", "COYHAIQUE"];
+  for (const hoja of hojasEstandar) {
+    agregarSemanaEstandar(workbook, hoja);
+  }
+
+  console.log("🎉 ¡Listo! Semana nueva agregada en todas las hojas.");
+}
+📌 Notas importantes
+Antes de ejecutar por primera vez, verifica dos cosas:
+
+Nombres exactos de las hojas: En el Excel vi "PTO MONTT" (con espacio), "CHILOE" y "COYHAIQUE". Si alguno tiene tilde u otro nombre exacto diferente (ej: "COYHAIQUE" vs "COYHAIQUE"), cámbialo en el array hojasEstandar del script.
+Hojas estándar con columna Estado: Si CABRERO, LOTA, VALDIVIA, etc. también tienen columnas Estado/Validador (como CAUTIN y MALLECO), avísame y cambio la función que se les aplica a agregarSemanaCautinMalleco pero con todos los días habilitados.
+El script detecta automáticamente la última fecha registrada en cada hoja y calcula solo el próximo lunes, así que cada jueves que lo ejecutes siempre agrega la semana correcta sin duplicar.
