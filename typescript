@@ -456,3 +456,216 @@ function main(workbook: ExcelScript.Workbook) {
 
   console.log("🎉 ¡Listo! Semana nueva agregada en todas las hojas.");
 }
+wawira
+
+function main(workbook: ExcelScript.Workbook) {
+  // ============================================================
+  // SCRIPT: Agregar semana nueva (ejecutar cada jueves)
+  // Aplica a: OSORNO, CAUTIN, MALLECO, CABRERO, LOTA,
+  //           VALDIVIA, PTO MONTT, CHILOE, COYHAIQUE
+  // Versión corregida: usa Table.addRows para preservar
+  // formato, validaciones y fórmulas (Estado/Validador)
+  // ============================================================
+
+  // ── Utilidades de fecha ────────────────────────────────────
+  function addDays(fecha: Date, dias: number): Date {
+    const d = new Date(fecha.getTime());
+    d.setDate(d.getDate() + dias);
+    return d;
+  }
+
+  function serialAFecha(serial: number): Date {
+    // 25569 = días entre 1900-01-01 y 1970-01-01 (epoch)
+    return new Date(Math.round((serial - 25569) * 86400 * 1000));
+  }
+
+  function fechaASerial(fecha: Date): number {
+    return Math.floor(fecha.getTime() / 86400000) + 25569;
+  }
+
+  // ── Helpers de tabla ──────────────────────────────────────
+
+  // Devuelve la primera tabla de la hoja (cada hoja tiene una sola tabla de datos)
+  function obtenerTabla(sheet: ExcelScript.Worksheet): ExcelScript.Table | null {
+    const tablas = sheet.getTables();
+    if (!tablas || tablas.length === 0) return null;
+    return tablas[0];
+  }
+
+  // Busca el último valor numérico (fecha serial) en la columna "Fecha" del cuerpo
+  // de la tabla y devuelve el próximo lunes a esa fecha.
+  function obtenerProximoLunes(tabla: ExcelScript.Table): Date | null {
+    const colFecha = tabla.getColumnByName("Fecha");
+    if (!colFecha) return null;
+
+    const body = colFecha.getRangeBetweenHeaderAndTotal();
+    const valores = body.getValues(); // [[v1],[v2],...]
+
+    for (let i = valores.length - 1; i >= 0; i--) {
+      const v = valores[i][0];
+      if (typeof v === "number" && v > 40000) {
+        let siguiente = addDays(serialAFecha(v as number), 1);
+        while (siguiente.getDay() !== 1) {
+          siguiente = addDays(siguiente, 1);
+        }
+        return siguiente;
+      }
+    }
+    return null;
+  }
+
+  // Construye una fila completa para addRows.
+  // Orden de columnas: A Día | B Fecha | C Zona | D Ticket | E Cuenta Contrato
+  //                    F Comuna | G Tensión | H Brigada | I Responsable
+  //                    J Comentarios | K Estado | L Validador
+  // En las columnas con fórmula (K y L) pasamos null para que se preserve la fórmula
+  // que la tabla aplica automáticamente al extenderse.
+  function filaBase(dia: string, serial: number, zona: string): (string | number | null)[] {
+    return [
+      dia,            // A  Día de semana
+      serial,         // B  Fecha (serial → se formatea luego)
+      zona,           // C  Zona
+      null,           // D  Ticket
+      null,           // E  Cuenta Contrato
+      null,           // F  Comuna
+      null,           // G  Tensión
+      null,           // H  Brigada
+      null,           // I  Responsable
+      null,           // J  Comentarios
+      null,           // K  Estado    (la fórmula de la tabla se autocompleta)
+      null            // L  Validador (la fórmula de la tabla se autocompleta)
+    ];
+  }
+
+  // Agrega un bloque de filas a la tabla y aplica formato dd/mm/yyyy a la columna Fecha.
+  function agregarFilas(
+    tabla: ExcelScript.Table,
+    filas: (string | number | null)[][]
+  ): void {
+    if (filas.length === 0) return;
+    const filaInicial = tabla.getRowCount(); // 0-based, fila siguiente al final actual
+    tabla.addRows(-1, filas);
+
+    // Re-aplicar formato de fecha a la columna B en las filas recién agregadas
+    const colFecha = tabla.getColumnByName("Fecha");
+    if (colFecha) {
+      const body = colFecha.getRangeBetweenHeaderAndTotal();
+      const total = body.getRowCount();
+      const inicio = total - filas.length;
+      const rango = body.getCell(inicio, 0).getResizedRange(filas.length - 1, 0);
+      rango.setNumberFormat("DD/MM/YYYY");
+    }
+  }
+
+  // ── Reglas por tipo de hoja ───────────────────────────────
+
+  // OSORNO: Lunes/Miércoles → 4 cupos (2 Z1 + 2 Delegación)
+  //         Resto Lun-Dom  → 6 cupos (2 Z1 + 2 Z2 + 2 Delegación)
+  function agregarSemanaOsorno(wb: ExcelScript.Workbook): void {
+    const sheet = wb.getWorksheet("OSORNO");
+    if (!sheet) { console.log("❌ Hoja OSORNO no encontrada"); return; }
+    const tabla = obtenerTabla(sheet);
+    if (!tabla) { console.log("❌ OSORNO: no se encontró tabla"); return; }
+
+    const lunes = obtenerProximoLunes(tabla);
+    if (!lunes) { console.log("❌ OSORNO: no se encontró fecha de referencia"); return; }
+
+    const dias = ["Lunes","Martes","Miercoles","Jueves","Viernes","Sabado","Domingo"];
+    const filas: (string | number | null)[][] = [];
+
+    for (let d = 0; d < 7; d++) {
+      const fecha = addDays(lunes, d);
+      const serial = fechaASerial(fecha);
+      const dia = dias[d];
+
+      const zonas = (dia === "Lunes" || dia === "Miercoles")
+        ? ["Cupo Zona 1","Cupo Zona 1","Delegación","Delegación"]
+        : ["Cupo Zona 1","Cupo Zona 1","Cupo Zona 2","Cupo Zona 2","Delegación","Delegación"];
+
+      for (const zona of zonas) {
+        filas.push(filaBase(dia, serial, zona));
+      }
+    }
+
+    agregarFilas(tabla, filas);
+    console.log("✅ OSORNO: semana desde " + lunes.toLocaleDateString("es-CL") + " (" + filas.length + " filas)");
+  }
+
+  // CAUTIN y MALLECO: la columna Estado tiene su propia fórmula con
+  // estados "Disponible" / "No disponible" / "Agendado". No la sobreescribimos:
+  // sólo creamos la cantidad correcta de filas por día.
+  // Lunes / Miércoles / Domingo → 6 cupos
+  // Sábado                       → 4 cupos (2 Z1 + 2 Delegación)
+  // Resto                        → 6 cupos
+  function agregarSemanaCautinMalleco(wb: ExcelScript.Workbook, nombreHoja: string): void {
+    const sheet = wb.getWorksheet(nombreHoja);
+    if (!sheet) { console.log("❌ Hoja " + nombreHoja + " no encontrada"); return; }
+    const tabla = obtenerTabla(sheet);
+    if (!tabla) { console.log("❌ " + nombreHoja + ": no se encontró tabla"); return; }
+
+    const lunes = obtenerProximoLunes(tabla);
+    if (!lunes) { console.log("❌ " + nombreHoja + ": no se encontró fecha de referencia"); return; }
+
+    const dias = ["Lunes","Martes","Miercoles","Jueves","Viernes","Sabado","Domingo"];
+    const filas: (string | number | null)[][] = [];
+
+    for (let d = 0; d < 7; d++) {
+      const fecha = addDays(lunes, d);
+      const serial = fechaASerial(fecha);
+      const dia = dias[d];
+
+      let zonas: string[];
+      if (dia === "Sabado") {
+        zonas = ["Cupo Zona 1","Cupo Zona 1","Delegación","Delegación"];
+      } else {
+        zonas = ["Cupo Zona 1","Cupo Zona 1","Cupo Zona 2","Cupo Zona 2","Delegación","Delegación"];
+      }
+
+      for (const zona of zonas) {
+        filas.push(filaBase(dia, serial, zona));
+      }
+    }
+
+    agregarFilas(tabla, filas);
+    console.log("✅ " + nombreHoja + ": semana desde " + lunes.toLocaleDateString("es-CL") + " (" + filas.length + " filas)");
+  }
+
+  // Hojas estándar (Lun-Vie, 6 cupos)
+  function agregarSemanaEstandar(wb: ExcelScript.Workbook, nombreHoja: string): void {
+    const sheet = wb.getWorksheet(nombreHoja);
+    if (!sheet) { console.log("⚠️ Hoja " + nombreHoja + " no encontrada, se omite"); return; }
+    const tabla = obtenerTabla(sheet);
+    if (!tabla) { console.log("❌ " + nombreHoja + ": no se encontró tabla"); return; }
+
+    const lunes = obtenerProximoLunes(tabla);
+    if (!lunes) { console.log("❌ " + nombreHoja + ": no se encontró fecha de referencia"); return; }
+
+    const dias = ["Lunes","Martes","Miercoles","Jueves","Viernes"];
+    const filas: (string | number | null)[][] = [];
+
+    for (let d = 0; d < 5; d++) {
+      const fecha = addDays(lunes, d);
+      const serial = fechaASerial(fecha);
+      const dia = dias[d];
+      const zonas = ["Cupo Zona 1","Cupo Zona 1","Cupo Zona 2","Cupo Zona 2","Delegación","Delegación"];
+      for (const zona of zonas) {
+        filas.push(filaBase(dia, serial, zona));
+      }
+    }
+
+    agregarFilas(tabla, filas);
+    console.log("✅ " + nombreHoja + ": semana desde " + lunes.toLocaleDateString("es-CL") + " (" + filas.length + " filas)");
+  }
+
+  // ── EJECUTAR TODAS LAS HOJAS ───────────────────────────────
+  agregarSemanaOsorno(workbook);
+  agregarSemanaCautinMalleco(workbook, "CAUTIN");
+  agregarSemanaCautinMalleco(workbook, "MALLECO");
+
+  const hojasEstandar = ["CABRERO", "LOTA", "VALDIVIA", "PTO MONTT", "CHILOE", "COYHAIQUE"];
+  for (const hoja of hojasEstandar) {
+    agregarSemanaEstandar(workbook, hoja);
+  }
+
+  console.log("🎉 ¡Listo! Semana nueva agregada en todas las hojas.");
+}
