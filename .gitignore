@@ -1,0 +1,7 @@
+data/predictions.jsonl
+data/resolutions.jsonl
+data/alerts.jsonl
+data/scanner.log
+__pycache__/
+*.pyc
+.env
